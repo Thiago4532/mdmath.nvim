@@ -1,22 +1,9 @@
-import fs from 'fs';
 import mathjax from 'mathjax';
 import reader from './reader.js';
 import { pngDimensions, pngFitTo, rsvgConvert } from './magick.js';
 import { sendNotification, saveFile } from './debug.js';
-import { sha256Hash } from './util.js';
-import { randomBytes } from 'node:crypto';
-import { onExit } from './onexit.js';
 
-// To prevent conflicts with other instances
-const DIRECTORY_SUFFIX = randomBytes(3).toString('hex');
-
-// TODO: Portable directory instead of Unix-specific
-const IMG_DIR = `/tmp/nvim-mdmath-${DIRECTORY_SUFFIX}`;
-
-/** @typedef {{equation: string, filename: string}} Equation */
-
-/** @type {Equation[]} */
-const equations = [];
+/** @typedef {{equation: string, data: Buffer, width: number, height: number}} Equation */
 
 /** @type {Object.<string, Equation>} */
 const equationMap = {};
@@ -32,15 +19,6 @@ class MathError extends Error {
     constructor(message) {
         super(message);
         this.name = 'MathError';
-    }
-}
-
-function mkdirSync(path) {
-    try {
-        fs.mkdirSync(path, { recursive: true });
-    } catch (err) {
-        if (err.code !== 'EEXIST')
-            throw err;
     }
 }
 
@@ -71,11 +49,14 @@ async function equationToSVG(equation) {
 }
 
 function write(identifier, width, height, data) {
-    process.stdout.write(`${identifier}:image:${width}:${height}:${data.length}:${data}`);
+    const header = Buffer.from(`${identifier}:image:${width}:${height}:${data.length}:`, 'utf8');
+    process.stdout.write(Buffer.concat([header, data]));
 }
 
 function writeError(identifier, error) {
-    process.stdout.write(`${identifier}:error:0:0:${error.length}:${error}`);
+    const body = Buffer.from(error, 'utf8');
+    const header = Buffer.from(`${identifier}:error:0:0:${body.length}:`, 'utf8');
+    process.stdout.write(Buffer.concat([header, body]));
 }
 
 function parseViewbox(svgString) {
@@ -97,7 +78,7 @@ async function processEquation(identifier, equation, cWidth, cHeight, width, hei
     const equation_key = `${equation}_${cWidth}*${width}x${cHeight}*${height}_${flags}_${color}`;
     if (equation_key in equationMap) {
         const equationObj = equationMap[equation_key];
-        return write(identifier, equationObj.width, equationObj.height, equationObj.filename);
+        return write(identifier, equationObj.width, equationObj.height, equationObj.data);
     }
 
     let {svg, error} = await equationToSVG(equation);
@@ -134,17 +115,13 @@ async function processEquation(identifier, equation, cWidth, cHeight, width, hei
         basePNG = await rsvgConvert(svg, {width: iWidth, height: iHeight});
     }
 
-    const hash = sha256Hash(equation).slice(0, 7);
     const isCenter = !!(flags & 2);
-    const filename = `${IMG_DIR}/${hash}_${iWidth}x${iHeight}.png`;
+    const data = await pngFitTo(basePNG, iWidth, iHeight, {center: isCenter});
 
-    await pngFitTo(basePNG, filename, iWidth, iHeight, {center: isCenter});
-
-    const equationObj = {equation, filename, width, height};
-    equations.push(equationObj);
+    const equationObj = {equation, data, width, height};
     equationMap[equation_key] = equationObj;
 
-    write(identifier, width, height, filename);
+    write(identifier, width, height, data);
 }
 
 function processAll(request) {
@@ -171,20 +148,6 @@ function processAll(request) {
 }
 
 function main() {
-    mkdirSync(IMG_DIR);
-
-    onExit(() => {
-        equations.forEach(({filename}) => {
-            try {
-                fs.unlinkSync(filename);
-            } catch (err) {}
-        });
-
-        try {
-            fs.rmdirSync(IMG_DIR);
-        } catch (err) {}
-    });
-
     mathjax.init({
         loader: { load: ['input/tex', 'output/svg'] },
         tex: {
