@@ -91,8 +91,6 @@ function Processor:request(data, cell_width, cell_height, width, height, flags, 
 end
 
 function Processor:_listen()
-    local separator = string.byte(':')
-
     -- TODO: use JSON instead of custom protocol
     local states = {
         READING_IDENTIFIER = 0,
@@ -109,72 +107,70 @@ function Processor:_listen()
     local width = 0
     local height = 0
     local length = 0
+    local remaining = 0
     local buffer = {}
 
-    local function process_byte(byte)
-        if state == states.READING_IDENTIFIER then
-            if byte == separator then
-                identifier = table.concat(buffer)
-                buffer = {}
-                state = states.READING_TYPE
+    local function process_chunk(data)
+        local i = 1
+        local n = #data
+        while i <= n do
+            if state == states.READING_DATA then
+                local take = math.min(remaining, n - i + 1)
+                buffer[#buffer + 1] = data:sub(i, i + take - 1)
+                i = i + take
+                remaining = remaining - take
+                if remaining == 0 then
+                    local payload = table.concat(buffer)
+                    state = states.READING_IDENTIFIER
+                    buffer = {}
+                    self:_on_data(identifier, data_type, width, height, payload)
+                end
             else
-                table.insert(buffer, string.char(byte))
-            end
-        elseif state == states.READING_TYPE then
-            if byte == separator then
-                data_type = table.concat(buffer)
-                self:_assert(data_type == "image" or data_type == "error", "Invalid data type: ", data_type)
+                local sep = data:find(':', i, true)
+                if not sep then
+                    buffer[#buffer + 1] = data:sub(i)
+                    return
+                end
+                if sep > i then
+                    buffer[#buffer + 1] = data:sub(i, sep - 1)
+                end
+                local field = table.concat(buffer)
                 buffer = {}
-                state = states.READING_WIDTH
-            else
-                table.insert(buffer, string.char(byte))
-            end
-        elseif state == states.READING_WIDTH then
-            if byte == separator then
-                local width_str = table.concat(buffer)
-                width = tonumber(width_str)
-                self:_assert(width, "Invalid width: ", width_str)
-                buffer = {}
-                state = states.READING_HEIGHT
-            else
-                table.insert(buffer, string.char(byte))
-            end
-        elseif state == states.READING_HEIGHT then
-            if byte == separator then
-                local height_str = table.concat(buffer)
-                height = tonumber(height_str)
-                self:_assert(height, "Invalid height: ", height_str)
-                buffer = {}
-                state = states.READING_LENGTH
-            else
-                table.insert(buffer, string.char(byte))
-            end
-        elseif state == states.READING_LENGTH then
-            if byte == separator then
-                local length_str = table.concat(buffer)
-                length = tonumber(length_str)
-                self:_assert(length, "Invalid length: ", length_str)
-                buffer = {}
-                state = states.READING_DATA
-            else
-                table.insert(buffer, string.char(byte))
-            end
-        elseif state == states.READING_DATA then
-            table.insert(buffer, string.char(byte))
-            if #buffer == length then
-                self:_on_data(identifier, data_type, width, height, table.concat(buffer))
-                state = states.READING_IDENTIFIER
-                buffer = {}
+                i = sep + 1
+
+                if state == states.READING_IDENTIFIER then
+                    identifier = field
+                    state = states.READING_TYPE
+                elseif state == states.READING_TYPE then
+                    data_type = field
+                    self:_assert(data_type == "image" or data_type == "error", "Invalid data type: ", data_type)
+                    state = states.READING_WIDTH
+                elseif state == states.READING_WIDTH then
+                    width = tonumber(field)
+                    self:_assert(width, "Invalid width: ", field)
+                    state = states.READING_HEIGHT
+                elseif state == states.READING_HEIGHT then
+                    height = tonumber(field)
+                    self:_assert(height, "Invalid height: ", field)
+                    state = states.READING_LENGTH
+                elseif state == states.READING_LENGTH then
+                    length = tonumber(field)
+                    self:_assert(length and length >= 0, "Invalid length: ", field)
+                    if length == 0 then
+                        state = states.READING_IDENTIFIER
+                        self:_on_data(identifier, data_type, width, height, "")
+                    else
+                        remaining = length
+                        state = states.READING_DATA
+                    end
+                end
             end
         end
     end
 
     local code, err = uv.read_start(self.pipes[1], function(err, data)
         if data then
-            for i = 1, #data do
-                local byte = data:byte(i)
-                process_byte(byte)
-            end
+            process_chunk(data)
         end
     end)
 

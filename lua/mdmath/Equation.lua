@@ -32,14 +32,14 @@ function Equation:_create(res, err)
         return
     end
 
-    local filename = res.data
+    local data = res.data
 
     local width = res.width
     local height = res.height
 
     -- Multiline equations
     if self.lines then
-        local image = Image.new(height, width, filename)
+        local image = Image.new(height, width, data)
         local texts = image:text()
         local color = image:color()
 
@@ -80,7 +80,7 @@ function Equation:_create(res, err)
             end
         end)
     else
-        local image = Image.new(height, width, filename)
+        local image = Image.new(height, width, data)
         local text = image:text()[1]
         local color = image:color()
 

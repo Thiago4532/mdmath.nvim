@@ -106,30 +106,32 @@ export async function pngDimensions(png) {
  * Fits a PNG image to specified dimensions.
  *
  * @param {Buffer} input - The input PNG buffer.
- * @param {string} output - The output filename.
  * @param {number} width - The target width.
  * @param {number} height - The target height.
  * @param {Object} options - Options for fitting the image.
  * @param {boolean} options.center - Whether to center the image in the output dimensions.
- * @returns {Promise<{width: number, height: number}>} The dimensions of the output image.
+ * @returns {Promise<Buffer>} The resulting PNG as a buffer.
  */
-export async function pngFitTo(input, output, width, height, {center}) {
+export async function pngFitTo(input, width, height, {center}) {
     const size = `${width}x${height}`;
 
-    const args = ['png:-', '-background', 'none', '-gravity', center ? 'Center' : 'West', '-extent', size];
-    args.push(`png:${output}`);
+    const args = ['png:-', '-background', 'none', '-gravity', center ? 'Center' : 'West', '-extent', size, 'png:-'];
 
     const magick = await magickBinary;
 
     return new Promise((resolve, reject) => {
         const p = spawn(magick.convert, args);
+        const chunks = [];
         let stderr = '';
+        p.stdout.on('data', (chunk) => chunks.push(chunk));
         p.stderr.on('data', (chunk) => stderr += chunk);
+        p.on('error', (err) => reject(err));
+        p.stdin.on('error', () => {});
         p.on('close', (code) => {
             if (code !== 0)
                 return reject(new Error(`pngFitTo: ${stderr}`));
 
-            resolve({width, height});
+            resolve(Buffer.concat(chunks));
         });
         p.stdin.write(input);
         p.stdin.end();
